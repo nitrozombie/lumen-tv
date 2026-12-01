@@ -1,0 +1,149 @@
+name: Android arm64 test build (measurement only)
+
+# Manual only. Measures build time, disk, depends cache and APK size for
+# UNMODIFIED Kodi 21.3-Omega. Debug keystore only; no secrets; no release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: 21.4.7075529
+  TOOLS: ${{ github.workspace }}/../android-tools
+  SDK_ZIP: commandlinetools-linux-11076708_latest.zip
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Disk and memory before anything
+        run: |
+          date -u; nproc; df -h; free -m
+          echo "T_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Free runner disk (preinstalled stuff we do not use)
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
+          df -h /
+          # sample free disk every 20 s in background; lowest value = peak use
+          ( while true; do df -k --output=avail / | tail -1 >> "$RUNNER_TEMP/avail.log"; sleep 20; done ) &
+
+      - uses: actions/checkout@v4
+        with:
+          path: kodi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install packages (docs README.Android.md section 2)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool bison build-essential curl flex gawk git gperf lib32stdc++6 lib32z1 lib32z1-dev libcurl4-openssl-dev unzip zip zlib1g-dev
+          java -version
+
+      - name: Android SDK and NDK r21e (README sections 3.1-3.3)
+        run: |
+          s=$(date +%s)
+          mkdir -p "$TOOLS/android-sdk-linux"
+          cd "$TOOLS"
+          curl -fsSL -o sdk.zip "https://dl.google.com/android/repository/$SDK_ZIP"
+          unzip -q sdk.zip -d android-sdk-linux/
+          rm sdk.zip
+          cd android-sdk-linux/cmdline-tools/bin
+          yes | ./sdkmanager --sdk_root="$(pwd)/../.." --licenses > /dev/null || true
+          ./sdkmanager --sdk_root="$(pwd)/../.." platform-tools "platforms;android-34" "build-tools;33.0.1" "ndk;$NDK_VERSION"
+          mkdir -p ~/.android
+          keytool -genkey -keystore ~/.android/debug.keystore -v -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" -keypass android -storepass android -keyalg RSA -keysize 2048 -validity 10000
+          echo "STAGE sdk_ndk $(( $(date +%s) - s )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h /
+
+      - name: Restore depends cache
+        id: depcache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/android-tools/xbmc-depends
+            ~/android-tools/xbmc-tarballs
+          key: kodi-21.3-aarch64-depends-${{ hashFiles('kodi/tools/depends/**') }}
+
+      - name: Depends bootstrap and configure (README section 5)
+        run: |
+          mkdir -p ~/android-tools
+          s=$(date +%s)
+          cd kodi/tools/depends
+          ./bootstrap
+          ./configure --with-tarballs=$HOME/android-tools/xbmc-tarballs \
+            --host=aarch64-linux-android \
+            --with-sdk-path="$TOOLS/android-sdk-linux" \
+            --with-ndk-path="$TOOLS/android-sdk-linux/ndk/$NDK_VERSION" \
+            --prefix=$HOME/android-tools/xbmc-depends
+          echo "STAGE depends_configure $(( $(date +%s) - s )) s (cache hit: ${{ steps.depcache.outputs.cache-hit }})" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Depends make
+        run: |
+          s=$(date +%s)
+          cd kodi/tools/depends
+          make -j$(getconf _NPROCESSORS_ONLN)
+          echo "STAGE depends_make $(( $(date +%s) - s )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h /; du -sh ~/android-tools/* || true
+
+      - name: Save depends cache
+        if: success() && steps.depcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/android-tools/xbmc-depends
+            ~/android-tools/xbmc-tarballs
+          key: kodi-21.3-aarch64-depends-${{ hashFiles('kodi/tools/depends/**') }}
+
+      - name: CMake configure (README section 7)
+        run: |
+          s=$(date +%s)
+          mkdir -p $HOME/kodi-build
+          cd kodi
+          make -C tools/depends/target/cmakebuildsys BUILD_DIR=$HOME/kodi-build
+          echo "STAGE cmake_configure $(( $(date +%s) - s )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Build Kodi
+        run: |
+          s=$(date +%s)
+          cd $HOME/kodi-build
+          make -j$(getconf _NPROCESSORS_ONLN)
+          echo "STAGE kodi_make $(( $(date +%s) - s )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h /
+
+      - name: Package APK (make apk, debug keystore)
+        run: |
+          s=$(date +%s)
+          cd $HOME/kodi-build
+          make apk
+          echo "STAGE make_apk $(( $(date +%s) - s )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          find $HOME -name '*.apk' -exec ls -l {} \;
+
+      - name: Report sizes and gate upload
+        id: apk
+        if: always()
+        run: |
+          df -h /
+          min=$(sort -n "$RUNNER_TEMP/avail.log" | head -1); tot=$(df -k --output=size / | tail -1)
+          echo "PEAK_DISK_USED_GB $(( (tot - min) / 1048576 )) (lowest free ${min} KB of ${tot} KB)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "TOTAL_WALL $(( $(date +%s) - T_START )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          du -sh ~/android-tools/xbmc-depends ~/android-tools/xbmc-tarballs 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" || true
+          apk=$(find $HOME -name '*.apk' | head -1)
+          if [ -n "$apk" ]; then
+            sz=$(stat -c %s "$apk"); echo "APK $apk $sz bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+            unzip -l "$apk" | grep -oE 'lib/[a-z0-9_-]+/' | sort -u | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$sz" -lt 524288000 ]; then cp "$apk" "$RUNNER_TEMP/kodi-test.apk"; echo "ok=true" >> "$GITHUB_OUTPUT"; fi
+          fi
+
+      - name: Upload APK (only if under 500 MB)
+        if: steps.apk.outputs.ok == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kodi-21.3-arm64-test-apk
+          path: ${{ runner.temp }}/kodi-test.apk
+          retention-days: 3

@@ -147,3 +147,4 @@ jobs:
           name: kodi-21.3-arm64-test-apk
           path: ${{ runner.temp }}/kodi-test.apk
           retention-days: 3
+# registered

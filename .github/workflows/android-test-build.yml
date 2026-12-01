@@ -12,7 +12,7 @@ permissions:
 
 env:
   NDK_VERSION: 21.4.7075529
-  TOOLS: ${{ github.workspace }}/../android-tools
+  TOOLS: /home/runner/android-tools
   SDK_ZIP: commandlinetools-linux-11076708_latest.zip
 
 jobs:

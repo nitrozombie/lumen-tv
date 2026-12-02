@@ -126,6 +126,16 @@ jobs:
           echo "STAGE make_apk $(( $(date +%s) - s )) s" | tee -a "$GITHUB_STEP_SUMMARY"
           find $HOME -name '*.apk' -exec ls -l {} \;
 
+      - name: Verify APK identity (aapt2 badging)
+        run: |
+          apk=$(find $HOME/kodi-build -name 'xbmc-debug.apk' | head -1)
+          AAPT2=$TOOLS/android-sdk-linux/build-tools/33.0.1/aapt2
+          $AAPT2 dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion|application-label:|application-label-en|native-code|launchable-activity|leanback-launchable-activity)" | tee -a "$GITHUB_STEP_SUMMARY"
+          ls -l "$apk" | tee -a "$GITHUB_STEP_SUMMARY"
+          unzip -l "$apk" | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
+          unzip -l "$apk" | grep -E "lib/[a-z0-9_-]+/lib.*\.so" | awk '{print $4}' | cut -d/ -f2 | sort | uniq -c | tee -a "$GITHUB_STEP_SUMMARY"
+          cp "$apk" "$RUNNER_TEMP/lumen-tv-test-arm64.apk"
+
       - name: Report sizes and gate upload
         id: apk
         if: always()
@@ -135,18 +145,18 @@ jobs:
           echo "PEAK_DISK_USED_GB $(( (tot - min) / 1048576 )) (lowest free ${min} KB of ${tot} KB)" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "TOTAL_WALL $(( $(date +%s) - T_START )) s" | tee -a "$GITHUB_STEP_SUMMARY"
           du -sh ~/android-tools/xbmc-depends ~/android-tools/xbmc-tarballs 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" || true
-          apk=$(find $HOME -name '*.apk' | head -1)
+          apk=$RUNNER_TEMP/lumen-tv-test-arm64.apk; [ -f "$apk" ] || apk=
           if [ -n "$apk" ]; then
             sz=$(stat -c %s "$apk"); echo "APK $apk $sz bytes" | tee -a "$GITHUB_STEP_SUMMARY"
             unzip -l "$apk" | grep -oE 'lib/[a-z0-9_-]+/' | sort -u | tee -a "$GITHUB_STEP_SUMMARY"
-            if [ "$sz" -lt 524288000 ]; then cp "$apk" "$RUNNER_TEMP/kodi-test.apk"; echo "ok=true" >> "$GITHUB_OUTPUT"; fi
+            if [ "$sz" -lt 524288000 ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; fi
           fi
 
       - name: Upload APK (only if under 500 MB)
         if: steps.apk.outputs.ok == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: kodi-21.3-arm64-test-apk
-          path: ${{ runner.temp }}/kodi-test.apk
+          name: lumen-tv-test-arm64
+          path: ${{ runner.temp }}/lumen-tv-test-arm64.apk
           retention-days: 3
 # registered

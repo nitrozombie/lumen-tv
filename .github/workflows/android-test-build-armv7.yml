@@ -58,8 +58,6 @@ jobs:
           cd android-sdk-linux/cmdline-tools/bin
           yes | ./sdkmanager --sdk_root="$(pwd)/../.." --licenses > /dev/null || true
           ./sdkmanager --sdk_root="$(pwd)/../.." platform-tools "platforms;android-34" "build-tools;33.0.1" "ndk;$NDK_VERSION"
-          mkdir -p ~/.android
-          keytool -genkey -keystore ~/.android/debug.keystore -v -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" -keypass android -storepass android -keyalg RSA -keysize 2048 -validity 10000
           echo "STAGE sdk_ndk $(( $(date +%s) - s )) s" | tee -a "$GITHUB_STEP_SUMMARY"
           df -h /
 
@@ -124,7 +122,24 @@ jobs:
           echo "STAGE kodi_make $(( $(date +%s) - s )) s" | tee -a "$GITHUB_STEP_SUMMARY"
           df -h /
 
-      - name: Package APK (make apk, debug keystore)
+      - name: Decode release keystore (never printed, never in repo)
+        env:
+          KS_B64: ${{ secrets.LUMEN_KEYSTORE_B64 }}
+          KS_PW: ${{ secrets.LUMEN_KEYSTORE_PASSWORD }}
+        run: |
+          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/lumen-release.p12"
+          chmod 600 "$RUNNER_TEMP/lumen-release.p12"
+          ls -l "$RUNNER_TEMP/lumen-release.p12" | awk '{print "keystore bytes:", $5}'
+          # opens the store with the password; prints alias/type/fingerprint only
+          keytool -list -storetype PKCS12 -keystore "$RUNNER_TEMP/lumen-release.p12" -storepass:env KS_PW > "$RUNNER_TEMP/ks.txt" 2>&1 || { sed 's/^/KEYSTORE ERROR: /' "$RUNNER_TEMP/ks.txt"; rm -f "$RUNNER_TEMP/ks.txt"; exit 1; }
+          grep -E "Keystore type|Your keystore|lumen|SHA-256|SHA256" "$RUNNER_TEMP/ks.txt" | sed 's/^/KEYSTORE: /'; rm -f "$RUNNER_TEMP/ks.txt"
+          echo "KODI_ANDROID_STORE_FILE=$RUNNER_TEMP/lumen-release.p12" >> "$GITHUB_ENV"
+          echo "KODI_ANDROID_KEY_ALIAS=lumen" >> "$GITHUB_ENV"
+
+      - name: Package APK (make apk, release keystore)
+        env:
+          KODI_ANDROID_STORE_PASSWORD: ${{ secrets.LUMEN_KEYSTORE_PASSWORD }}
+          KODI_ANDROID_KEY_PASSWORD: ${{ secrets.LUMEN_KEYSTORE_PASSWORD }}
         run: |
           s=$(date +%s)
           cd $HOME/kodi-build
@@ -140,7 +155,12 @@ jobs:
           ls -l "$apk" | tee -a "$GITHUB_STEP_SUMMARY"
           unzip -l "$apk" | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
           unzip -l "$apk" | grep -E "lib/[a-z0-9_-]+/lib.*\.so" | awk '{print $4}' | cut -d/ -f2 | sort | uniq -c | tee -a "$GITHUB_STEP_SUMMARY"
-          cp "$apk" "$RUNNER_TEMP/lumen-tv-test-armv7.apk"
+          cp "$apk" "$RUNNER_TEMP/lumen-tv-armv7-signed.apk"
+          echo "--- apksigner"
+          $TOOLS/android-sdk-linux/build-tools/33.0.1/apksigner verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/sig.txt" 2>&1 || { cat "$RUNNER_TEMP/sig.txt"; exit 1; }
+          grep -E "^Verifies|Number of signers|Signer #1 certificate (DN|SHA-256)|Verified using" "$RUNNER_TEMP/sig.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -q "Android Debug" "$RUNNER_TEMP/sig.txt"; then echo "FAIL: debug certificate"; exit 1; fi
+          grep -q "CN=Lumen TV" "$RUNNER_TEMP/sig.txt" || { echo "FAIL: certificate is not CN=Lumen TV"; exit 1; }
 
       - name: Report sizes and gate upload
         id: apk
@@ -151,7 +171,7 @@ jobs:
           echo "PEAK_DISK_USED_GB $(( (tot - min) / 1048576 )) (lowest free ${min} KB of ${tot} KB)" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "TOTAL_WALL $(( $(date +%s) - T_START )) s" | tee -a "$GITHUB_STEP_SUMMARY"
           du -sh ~/android-tools/xbmc-depends ~/android-tools/xbmc-tarballs 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" || true
-          apk=$RUNNER_TEMP/lumen-tv-test-armv7.apk; [ -f "$apk" ] || apk=
+          apk=$RUNNER_TEMP/lumen-tv-armv7-signed.apk; [ -f "$apk" ] || apk=
           if [ -n "$apk" ]; then
             sz=$(stat -c %s "$apk"); echo "APK $apk $sz bytes" | tee -a "$GITHUB_STEP_SUMMARY"
             unzip -l "$apk" | grep -oE 'lib/[a-z0-9_-]+/' | sort -u | tee -a "$GITHUB_STEP_SUMMARY"
@@ -162,7 +182,11 @@ jobs:
         if: steps.apk.outputs.ok == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: lumen-tv-test-armv7
-          path: ${{ runner.temp }}/lumen-tv-test-armv7.apk
+          name: lumen-tv-armv7-signed
+          path: ${{ runner.temp }}/lumen-tv-armv7-signed.apk
           retention-days: 3
 # registered
+
+      - name: Delete decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/lumen-release.p12" && echo "keystore removed"

@@ -70,7 +70,11 @@ jobs:
           path: |
             ~/android-tools/xbmc-depends
             ~/android-tools/xbmc-tarballs
-          key: kodi-21.3-aarch64-depends-${{ hashFiles('kodi/tools/depends/**') }}
+            kodi/tools/depends/target
+            kodi/tools/depends/native
+          key: kodi-21.3-aarch64-depends-v2-${{ hashFiles('kodi/tools/depends/configure.ac', 'kodi/tools/depends/**/*VERSION*') }}
+          restore-keys: |
+            kodi-21.3-aarch64-depends-
 
       - name: Depends bootstrap and configure (README section 5)
         run: |
@@ -83,7 +87,7 @@ jobs:
             --with-sdk-path="$TOOLS/android-sdk-linux" \
             --with-ndk-path="$TOOLS/android-sdk-linux/ndk/$NDK_VERSION" \
             --prefix=$HOME/android-tools/xbmc-depends
-          echo "STAGE depends_configure $(( $(date +%s) - s )) s (cache hit: ${{ steps.depcache.outputs.cache-hit }})" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "STAGE depends_configure $(( $(date +%s) - s )) s (exact cache hit: ${{ steps.depcache.outputs.cache-hit }}, matched: ${{ steps.depcache.outputs.cache-matched-key }})" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Depends make
         run: |
@@ -100,7 +104,9 @@ jobs:
           path: |
             ~/android-tools/xbmc-depends
             ~/android-tools/xbmc-tarballs
-          key: kodi-21.3-aarch64-depends-${{ hashFiles('kodi/tools/depends/**') }}
+            kodi/tools/depends/target
+            kodi/tools/depends/native
+          key: kodi-21.3-aarch64-depends-v2-${{ hashFiles('kodi/tools/depends/configure.ac', 'kodi/tools/depends/**/*VERSION*') }}
 
       - name: CMake configure (README section 7)
         run: |

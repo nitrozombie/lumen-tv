@@ -4,8 +4,6 @@ name: Android arm64 test build (measurement only)
 # UNMODIFIED Kodi 21.3-Omega. Debug keystore only; no secrets; no release.
 on:
   workflow_dispatch:
-  push:
-    branches: [ci/android-test-build]
 
 permissions:
   contents: read
